@@ -1,5 +1,9 @@
+import io
+
 import requests
+import speech_recognition as sr
 import streamlit as st
+from gtts import gTTS
 
 st.set_page_config(page_title="VoiceBridge", page_icon="🌉")
 
@@ -10,6 +14,15 @@ LANGUAGES = {
     "Telugu": "te",
     "Malayalam": "ml",
     "Kannada": "kn",
+}
+
+SPEECH_CODES = {
+    "English": "en-IN",
+    "Tamil": "ta-IN",
+    "Hindi": "hi-IN",
+    "Telugu": "te-IN",
+    "Malayalam": "ml-IN",
+    "Kannada": "kn-IN",
 }
 
 GOOGLE_URL = "https://translate.googleapis.com/translate_a/single"
@@ -53,8 +66,51 @@ def translate_text(text, source_name, target_name):
         return mymemory_translate(text, source_code, target_code), "MyMemory"
 
 
+@st.cache_data(show_spinner=False)
+def text_to_speech(text, language_name):
+    tts = gTTS(text=text, lang=LANGUAGES[language_name], timeout=10)
+    audio_buffer = io.BytesIO()
+    tts.write_to_fp(audio_buffer)
+    return audio_buffer.getvalue()
+
+
+@st.cache_data(show_spinner=False)
+def speech_to_text(audio_bytes, language_name):
+    recognizer = sr.Recognizer()
+    recognizer.operation_timeout = 10
+    with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+        audio = recognizer.record(source)
+    return recognizer.recognize_google(audio, language=SPEECH_CODES[language_name])
+
+
+def show_translation(text, source_name, target_name):
+    if text.strip() == "":
+        st.warning("Please type or say something first.")
+        return
+    if source_name == target_name:
+        st.info("Please choose two different languages.")
+        return
+
+    try:
+        with st.spinner("Translating..."):
+            result, service = translate_text(text, source_name, target_name)
+    except Exception as e:
+        st.error(f"Translation failed: {e}")
+        return
+
+    st.success(result)
+    st.caption(f"Translated by {service}")
+
+    try:
+        with st.spinner("Creating voice..."):
+            audio_bytes = text_to_speech(result, target_name)
+        st.audio(audio_bytes, format="audio/mp3")
+    except Exception as e:
+        st.warning(f"Translation worked, but voice failed: {e}")
+
+
 st.title("🌉 VoiceBridge")
-st.write("Translate between Indian languages.")
+st.write("Translate between Indian languages, by typing or speaking.")
 
 names = list(LANGUAGES.keys())
 
@@ -64,18 +120,27 @@ with col1:
 with col2:
     target_name = st.selectbox("To", names, index=1)
 
-text = st.text_area("Type your text here", height=150)
+tab_type, tab_speak = st.tabs(["⌨️ Type", "🎤 Speak"])
 
-if st.button("Translate"):
-    if text.strip() == "":
-        st.warning("Please type something first.")
-    elif source_name == target_name:
-        st.info("Please choose two different languages.")
-    else:
+with tab_type:
+    typed_text = st.text_area("Type your text here", height=150)
+    if st.button("Translate"):
+        show_translation(typed_text, source_name, target_name)
+
+with tab_speak:
+    st.write(f"Press the microphone, speak in **{source_name}**, then stop.")
+    recording = st.audio_input("Record your voice")
+    if recording is not None:
         try:
-            with st.spinner("Translating..."):
-                result, service = translate_text(text, source_name, target_name)
-            st.success(result)
-            st.caption(f"Translated by {service}")
+            with st.spinner("Listening..."):
+                heard_text = speech_to_text(recording.getvalue(), source_name)
+        except sr.UnknownValueError:
+            st.warning("Sorry, I couldn't understand that. Please speak clearly and try again.")
+        except sr.RequestError as e:
+            st.error(f"The speech service is not reachable right now: {e}")
         except Exception as e:
-            st.error(f"Translation failed: {e}")
+            st.error(f"Voice input failed: {e}")
+        else:
+            st.write("**I heard:**")
+            st.info(heard_text)
+            show_translation(heard_text, source_name, target_name)
