@@ -29,6 +29,22 @@ GOOGLE_URL = "https://translate.googleapis.com/translate_a/single"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 
+EMERGENCY_PHRASES = [
+    "I need medical help.",
+    "Please call an ambulance.",
+    "Where is the nearest hospital?",
+    "I am in pain.",
+    "I have chest pain.",
+    "I cannot breathe.",
+    "I am allergic to some medicines.",
+    "Please call the police.",
+    "I am lost. Please help me.",
+    "Please speak slowly.",
+]
+
+# Add translations here ONLY after a native speaker has checked them.
+# Format:  "English phrase": {"Tamil": "...", "Hindi": "..."},
+VERIFIED_TRANSLATIONS = {}
 
 def google_translate(text, source_code, target_code):
     response = requests.get(
@@ -146,6 +162,15 @@ def show_translation(text, source_name, target_name):
     except Exception as e:
         st.warning(f"Translation worked, but voice failed: {e}")
 
+def get_emergency_text(phrase, target_name):
+    if target_name == "English":
+        return phrase, "Built-in"
+    verified = VERIFIED_TRANSLATIONS.get(phrase, {}).get(target_name)
+    if verified:
+        return verified, "Verified"
+    text, service = translate_text(phrase, "English", target_name)
+    return text, f"Live translation by {service} (not yet verified)"
+
 
 st.title("🌉 VoiceBridge")
 st.write("Translate between Indian languages, by typing or speaking.")
@@ -158,7 +183,7 @@ with col1:
 with col2:
     target_name = st.selectbox("To", names, index=1)
 
-tab_type, tab_speak = st.tabs(["⌨️ Type", "🎤 Speak"])
+tab_type, tab_speak, tab_emergency = st.tabs(["⌨️ Type", "🎤 Speak", "🚨 Emergency"])
 
 with tab_type:
     typed_text = st.text_area("Type your text here", height=150)
@@ -183,3 +208,30 @@ with tab_speak:
             st.info(heard_text)
             st.caption(f"Recognized by {engine}")
             show_translation(heard_text, source_name, target_name)
+
+with tab_emergency:
+    st.warning(
+        f"Tap a phrase. It will be shown big and spoken in **{target_name}**. "
+        "Show your screen to the person helping you."
+    )
+
+    chosen = None
+    columns = st.columns(2)
+    for i, phrase in enumerate(EMERGENCY_PHRASES):
+        with columns[i % 2]:
+            if st.button(phrase, key=f"emergency_{i}"):
+                chosen = phrase
+
+    if chosen is not None:
+        try:
+            emergency_text, origin = get_emergency_text(chosen, target_name)
+        except Exception as e:
+            st.error(f"Could not translate: {e}")
+        else:
+            st.markdown(f"## {emergency_text}")
+            st.caption(f"{chosen}  ·  {origin}")
+            try:
+                emergency_audio = text_to_speech(emergency_text, target_name)
+                st.audio(emergency_audio, format="audio/mp3", autoplay=True)
+            except Exception as e:
+                st.warning(f"The text is shown, but the voice failed: {e}")
