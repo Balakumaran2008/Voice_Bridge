@@ -27,6 +27,7 @@ SPEECH_CODES = {
 
 GOOGLE_URL = "https://translate.googleapis.com/translate_a/single"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 
 
 def google_translate(text, source_code, target_code):
@@ -74,13 +75,50 @@ def text_to_speech(text, language_name):
     return audio_buffer.getvalue()
 
 
-@st.cache_data(show_spinner=False)
-def speech_to_text(audio_bytes, language_name):
+def groq_speech_to_text(audio_bytes, language_name):
+    api_key = st.secrets["GROQ_API_KEY"]
+    data = {
+        "model": "whisper-large-v3",
+        "language": LANGUAGES[language_name],
+        "response_format": "json",
+        "temperature": 0,
+    }
+    if language_name == "English":
+        data["prompt"] = "Hello, I need help. Where is the nearest hospital?"
+    response = requests.post(
+        GROQ_STT_URL,
+        headers={"Authorization": f"Bearer {api_key}"},
+        files={"file": ("recording.wav", audio_bytes, "audio/wav")},
+        data=data,
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()["text"].strip()
+
+
+def google_speech_to_text(audio_bytes, language_name):
     recognizer = sr.Recognizer()
     recognizer.operation_timeout = 10
     with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
         audio = recognizer.record(source)
     return recognizer.recognize_google(audio, language=SPEECH_CODES[language_name])
+
+
+@st.cache_data(show_spinner=False)
+def speech_to_text(audio_bytes, language_name):
+    try:
+        return groq_speech_to_text(audio_bytes, language_name), "Whisper (Groq)"
+    except Exception as groq_error:
+        try:
+            text = google_speech_to_text(audio_bytes, language_name)
+        except sr.UnknownValueError:
+            raise
+        except Exception as google_error:
+            raise RuntimeError(
+                f"Whisper failed ({type(groq_error).__name__}: {str(groq_error)[:120]}) | "
+                f"Google failed ({type(google_error).__name__}: {str(google_error)[:120]})"
+            )
+        return text, f"Google (Whisper unavailable: {str(groq_error)[:80]})"
 
 
 def show_translation(text, source_name, target_name):
@@ -133,7 +171,7 @@ with tab_speak:
     if recording is not None:
         try:
             with st.spinner("Listening..."):
-                heard_text = speech_to_text(recording.getvalue(), source_name)
+                heard_text, engine = speech_to_text(recording.getvalue(), source_name)
         except sr.UnknownValueError:
             st.warning("Sorry, I couldn't understand that. Please speak clearly and try again.")
         except sr.RequestError as e:
@@ -143,4 +181,5 @@ with tab_speak:
         else:
             st.write("**I heard:**")
             st.info(heard_text)
+            st.caption(f"Recognized by {engine}")
             show_translation(heard_text, source_name, target_name)
