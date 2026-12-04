@@ -28,6 +28,7 @@ SPEECH_CODES = {
 GOOGLE_URL = "https://translate.googleapis.com/translate_a/single"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+SARVAM_STT_URL = "httpa://api.sarvem.ai/speech-to -text"
 
 EMERGENCY_PHRASES = [
     "I need medical help.",
@@ -111,6 +112,25 @@ def groq_speech_to_text(audio_bytes, language_name):
     response.raise_for_status()
     return response.json()["text"].strip()
 
+def sarvam_speech_to_text(audio_bytes, language_name):
+    api_key = st.secrets["SARVAM_API_KEY"]
+    response = requests.post(
+        SARVAM_STT_URL,
+        headers = {"Api-subscription-key": api_key},
+        files = {"file": ("recording.wav", audio_bytes, "audio/wav")},
+        data = {
+            "model": "saaras:v4",
+            "mode": "transcribe",
+            "language_code": SPEECH_CODES[language_name],
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    reply = response.json()
+    if "transcript" not in reply:
+        raise ValueError(f"Unexpected reply: {str(reply)[:150]}")
+    return reply["transcript"].strip()
+
 
 def google_speech_to_text(audio_bytes, language_name):
     recognizer = sr.Recognizer()
@@ -122,19 +142,18 @@ def google_speech_to_text(audio_bytes, language_name):
 
 @st.cache_data(show_spinner=False)
 def speech_to_text(audio_bytes, language_name):
-    try:
-        return groq_speech_to_text(audio_bytes, language_name), "Whisper (Groq)"
-    except Exception as groq_error:
+    problems = []
+    recognizers = [
+        ("Sarvam", sarvam_speech_to_text),
+        ("Wisper (Groq)", groq_speech_to_text),
+    ]
+    for engine, function in recognizers:
         try:
-            text = google_speech_to_text(audio_bytes, language_name)
-        except sr.UnknownValueError:
-            raise
-        except Exception as google_error:
-            raise RuntimeError(
-                f"Whisper failed ({type(groq_error).__name__}: {str(groq_error)[:120]}) | "
-                f"Google failed ({type(google_error).__name__}: {str(google_error)[:120]})"
-            )
-        return text, f"Google (Whisper unavailable: {str(groq_error)[:80]})"
+            return function(audio_bytes, language_name), engine
+        except Exception as e:
+            problems.append(f"{engine}: {type(e).__name__} {str(e)[:80]}")
+    text = google_speech_to_text(audio_bytes, language_name)
+    return text, "Google (" + " | ".join(problems) + ")"
 
 
 def show_translation(text, source_name, target_name):
@@ -196,9 +215,10 @@ with tab_speak:
     st.write(f"Press the microphone, speak in **{source_name}**, then stop.")
     recording = st.audio_input("Record your voice")
     if recording is not None:
+        audio_bytes_in = recording.getvalue()
         try:
             with st.spinner("Listening..."):
-                heard_text, engine = speech_to_text(recording.getvalue(), source_name)
+                heard_text, engine = speech_to_text(audio_bytes_in, source_name)
         except sr.UnknownValueError:
             st.warning("Sorry, I couldn't understand that. Please speak clearly and try again.")
         except sr.RequestError as e:
@@ -206,10 +226,14 @@ with tab_speak:
         except Exception as e:
             st.error(f"Voice input failed: {e}")
         else:
-            st.write("**I heard:**")
-            st.info(heard_text)
             st.caption(f"Recognized by {engine}")
-            show_translation(heard_text, source_name, target_name)
+            edited_text = st.text_area(
+                "Check what I heard. Fix any mistake, then press Translator.",
+                value=heard_text,
+                key=f"heard_{hash(audio_bytes_in)}",
+            )
+            if st.button("Translate", key="translate_spoken"):
+                show_translation(edited_text, source_name, target_name)
 
 with tab_emergency:
     st.warning(
