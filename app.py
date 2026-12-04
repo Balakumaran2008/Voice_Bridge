@@ -183,7 +183,9 @@ with col1:
 with col2:
     target_name = st.selectbox("To", names, index=1)
 
-tab_type, tab_speak, tab_emergency = st.tabs(["⌨️ Type", "🎤 Speak", "🚨 Emergency"])
+tab_type, tab_speak, tab_conversation, tab_emergency = st.tabs(
+    ["⌨️ Type", "🎤 Speak", "💬 Conversation", "🚨 Emergency"]
+)
 
 with tab_type:
     typed_text = st.text_area("Type your text here", height=150)
@@ -235,3 +237,75 @@ with tab_emergency:
                 st.audio(emergency_audio, format="audio/mp3", autoplay=True)
             except Exception as e:
                 st.warning(f"The text is shown, but the voice failed: {e}")
+
+with tab_conversation:
+    if "conversation" not in st.session_state:
+        st.session_state.conversation = []
+    if "turn" not in st.session_state:
+        st.session_state.turn = 0
+    if "play_index" not in st.session_state:
+        st.session_state.play_index = None
+
+    if source_name == target_name:
+        st.info("Choose two different languages in From and To at the top.")
+    else:
+        st.write(
+            f"🔵 **Person A** speaks **{source_name}**   ·   "
+            f"🟠 **Person B** speaks **{target_name}**"
+        )
+
+        for i, msg in enumerate(st.session_state.conversation):
+            avatar = "🔵" if msg["speaker"] == "A" else "🟠"
+            with st.chat_message("user", avatar=avatar):
+                st.write(f"**{msg['from_name']}:** {msg['heard']}")
+                st.markdown(f"**{msg['to_name']}:** {msg['translated']}")
+                st.audio(
+                    msg["voice"],
+                    format="audio/mp3",
+                    autoplay=(i == st.session_state.play_index),
+                )
+        st.session_state.play_index = None
+
+        if st.session_state.conversation:
+            if st.button("Clear conversation"):
+                st.session_state.conversation = []
+                st.session_state.turn += 1
+                st.rerun()
+
+        turn = st.session_state.turn
+        col_a, col_b = st.columns(2)
+        with col_a:
+            rec_a = st.audio_input(f"🔵 Person A: speak {source_name}", key=f"rec_a_{turn}")
+        with col_b:
+            rec_b = st.audio_input(f"🟠 Person B: speak {target_name}", key=f"rec_b_{turn}")
+
+        recording = None
+        if rec_a is not None:
+            speaker, recording, from_name, to_name = "A", rec_a, source_name, target_name
+        elif rec_b is not None:
+            speaker, recording, from_name, to_name = "B", rec_b, target_name, source_name
+
+        if recording is not None:
+            try:
+                with st.spinner("Listening and translating..."):
+                    heard, engine = speech_to_text(recording.getvalue(), from_name)
+                    translated, service = translate_text(heard, from_name, to_name)
+                    voice = text_to_speech(translated, to_name)
+            except sr.UnknownValueError:
+                st.warning("Sorry, I couldn't understand that. Please try again.")
+            except Exception as e:
+                st.error(f"Something went wrong: {e}")
+            else:
+                st.session_state.conversation.append(
+                    {
+                        "speaker": speaker,
+                        "from_name": from_name,
+                        "to_name": to_name,
+                        "heard": heard,
+                        "translated": translated,
+                        "voice": voice,
+                    }
+                )
+                st.session_state.play_index = len(st.session_state.conversation) - 1
+                st.session_state.turn += 1
+                st.rerun()
