@@ -310,26 +310,42 @@ with tab_conversation:
             speaker, recording, from_name, to_name = "B", rec_b, target_name, source_name
 
         if recording is not None:
+            audio_in = recording.getvalue()
             try:
-                with st.spinner("Listening and translating..."):
-                    heard, engine = speech_to_text(recording.getvalue(), from_name)
-                    translated, service = translate_text(heard, from_name, to_name)
-                    voice = text_to_speech(translated, to_name)
+                with st.spinner("Listening..."):
+                    heard, engine = speech_to_text(audio_in, from_name)
             except sr.UnknownValueError:
                 st.warning("Sorry, I couldn't understand that. Please try again.")
             except Exception as e:
-                st.error(f"Something went wrong: {e}")
+                st.error(f"Voice input failed: {e}")
             else:
-                st.session_state.conversation.append(
-                    {
-                        "speaker": speaker,
-                        "from_name": from_name,
-                        "to_name": to_name,
-                        "heard": heard,
-                        "translated": translated,
-                        "voice": voice,
-                    }
+                st.caption(f"Person {speaker} · Recognized by {engine}")
+                edited = st.text_area(
+                    f"Check what was heard in {from_name}. Fix any mistakes, then press Send.",
+                    value=heard,
+                    key=f"conv_heard_{turn}_{hash(audio_in)}",
                 )
-                st.session_state.play_index = len(st.session_state.conversation) - 1
-                st.session_state.turn += 1
-                st.rerun()
+                if st.button("Send", key=f"conv_send_{turn}"):
+                    if edited.strip() == "":
+                        st.warning("The message is empty. Please type or record something.")
+                    else:
+                        try:
+                            with st.spinner("Translating..."):
+                                translated, service = translate_text(edited, from_name, to_name)
+                                voice = text_to_speech(translated, to_name)
+                        except Exception as e:
+                            st.error(f"Something went wrong: {e}")
+                        else:
+                            st.session_state.conversation.append(
+                                {
+                                    "speaker": speaker,
+                                    "from_name": from_name,
+                                    "to_name": to_name,
+                                    "heard": edited,
+                                    "translated": translated,
+                                    "voice": voice,
+                                }
+                            )
+                            st.session_state.play_index = len(st.session_state.conversation) - 1
+                            st.session_state.turn += 1
+                            st.rerun()
