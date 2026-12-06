@@ -1,6 +1,9 @@
 import io
 
 import requests
+import csv
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import speech_recognition as sr
 import streamlit as st
 from gtts import gTTS
@@ -85,8 +88,8 @@ def translate_text(text, source_name, target_name):
 
 
 @st.cache_data(show_spinner=False)
-def text_to_speech(text, language_name):
-    tts = gTTS(text=text, lang=LANGUAGES[language_name], timeout=10)
+def text_to_speech(text, language_name, slow = False):
+    tts = gTTS(text=text, lang=LANGUAGES[language_name], slow=slow, timeout=10)
     audio_buffer = io.BytesIO()
     tts.write_to_fp(audio_buffer)
     return audio_buffer.getvalue()
@@ -102,7 +105,7 @@ def groq_speech_to_text(audio_bytes, language_name):
     }
     if language_name == "English":
         data["prompt"] = "Hello, I need help. Where is the nearest hospital?"
-    response = requests.post(
+    response = post_with_retry(
         GROQ_STT_URL,
         headers={"Authorization": f"Bearer {api_key}"},
         files={"file": ("recording.wav", audio_bytes, "audio/wav")},
@@ -112,9 +115,18 @@ def groq_speech_to_text(audio_bytes, language_name):
     response.raise_for_status()
     return response.json()["text"].strip()
 
+def post_with_retry(url, attempts=2, **kwargs):
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            return requests.post(url, **kwargs)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_error = e
+    raise last_error
+
 def sarvam_speech_to_text(audio_bytes, language_name):
     api_key = st.secrets["SARVAM_API_KEY"]
-    response = requests.post(
+    response = post_with_retry(
         SARVAM_STT_URL,
         headers = {"Api-subscription-key": api_key},
         files = {"file": ("recording.wav", audio_bytes, "audio/wav")},
@@ -123,9 +135,11 @@ def sarvam_speech_to_text(audio_bytes, language_name):
             "mode": "transcribe",
             "language_code": SPEECH_CODES[language_name],
         },
-        timeout=30,
+        timeout=15,
     )
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.ststus_code}: {responds.text[:200]}")
+
     reply = response.json()
     if "transcript" not in reply:
         raise ValueError(f"Unexpected reply: {str(reply)[:150]}")
@@ -149,9 +163,13 @@ def speech_to_text(audio_bytes, language_name):
     ]
     for engine, function in recognizers:
         try:
-            return function(audio_bytes, language_name), engine
+            text = function(audio_bytes, language_name)
         except Exception as e:
-            problems.append(f"{engine}: {type(e).__name__} {str(e)[:80]}")
+            problems.append(f"{engine}: {type(e).__name__} {str(e)[:200]}")
+        else:
+            if problems:
+                engine = f"{engine} (earlier fained: {' | '.join(problems)})"
+            return text, engine
     text = google_speech_to_text(audio_bytes, language_name)
     return text, "Google (" + " | ".join(problems) + ")"
 
@@ -176,7 +194,7 @@ def show_translation(text, source_name, target_name):
 
     try:
         with st.spinner("Creating voice..."):
-            audio_bytes = text_to_speech(result, target_name)
+            audio_bytes = text_to_speech(result, target_name, slow_voice)
         st.audio(audio_bytes, format="audio/mp3")
     except Exception as e:
         st.warning(f"Translation worked, but voice failed: {e}")
@@ -193,6 +211,20 @@ def get_emergency_text(phrase, target_name):
 
 st.title("🌉 VoiceBridge")
 st.write("Translate between Indian languages, by typing or speaking.")
+
+with st.sidebar:
+    st.header("Settings")
+    slow_voice = st.checkbox("🐢 Slow voice (easier to follow)")
+    st.divider()
+    st.caption(
+        "🔒 Privacy: nothing is saved. When you speak, your recording is sent "
+        "to speech services to be turned into text, and the text is sent to "
+        "translation services"
+    )
+    st.caption(
+        "⚠️ Machine translation can make mistakes. In an emergency, show your "
+        "screen to the helper and confirm theu understand"
+    )
 
 names = list(LANGUAGES.keys())
 
@@ -236,6 +268,8 @@ with tab_speak:
                 show_translation(edited_text, source_name, target_name)
 
 with tab_emergency:
+    st.error("India emergency number: **112**  .  Ambulance: **108** (check your state)")
+    st.link_button("Find hospitals near me", "https://www.google.com/maps/search/hospital+near+me")
     st.warning(
         f"Tap a phrase. It will be shown big and spoken in **{target_name}**. "
         "Show your screen to the person helping you."
@@ -254,10 +288,10 @@ with tab_emergency:
         except Exception as e:
             st.error(f"Could not translate: {e}")
         else:
-            st.markdown(f"## {emergency_text}")
+            st.markdown(f"# {emergency_text}")
             st.caption(f"{chosen}  ·  {origin}")
             try:
-                emergency_audio = text_to_speech(emergency_text, target_name)
+                emergency_audio = text_to_speech(emergency_text, target_name, slow_voice)
                 st.audio(emergency_audio, format="audio/mp3", autoplay=True)
             except Exception as e:
                 st.warning(f"The text is shown, but the voice failed: {e}")
@@ -332,7 +366,7 @@ with tab_conversation:
                         try:
                             with st.spinner("Translating..."):
                                 translated, service = translate_text(edited, from_name, to_name)
-                                voice = text_to_speech(translated, to_name)
+                                voice = text_to_speech(translated, to_name, slow_voice)
                         except Exception as e:
                             st.error(f"Something went wrong: {e}")
                         else:
