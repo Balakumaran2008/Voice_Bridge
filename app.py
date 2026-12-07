@@ -19,6 +19,8 @@ LANGUAGES = {
     "Kannada": "kn",
 }
 
+CODE_TO_NAME = {code: name for name, code in LANGUAGES.items()}
+
 SPEECH_CODES = {
     "English": "en-IN",
     "Tamil": "ta-IN",
@@ -173,6 +175,64 @@ def speech_to_text(audio_bytes, language_name):
     text = google_speech_to_text(audio_bytes, language_name)
     return text, "Google (" + " | ".join(problems) + ")"
 
+def sarvam_detect(audio_bytes):
+    api_key = st.secrets["SARVAM_API_KEY"]
+    response = post_with_retry(
+        SARVAM_STT_URL,
+        headers={"api-subscription-key": api_key},
+        files={"file": ("recording.wav", audio_bytes, "audio/wav")},
+        data={"model": "saaras:v4", "mode": "transcribe", "language_code": "unknown"},
+        timeout=15,
+    )
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:200]}")
+    reply = response.json()
+    text = (reply.get("transcript") or "").strip()
+    code = (reply.get("language_code") or "").split("-")[0]
+    if not text or not code:
+        raise ValueError(f"No language in reply: {str(reply)[:150]}")
+    if code not in CODE_TO_NAME:
+        raise ValueError(f"Detected language ({code}) is not supported yet")
+    return text, CODE_TO_NAME[code]
+
+
+def groq_detect(audio_bytes):
+    api_key = st.secrets["GROQ_API_KEY"]
+    response = post_with_retry(
+        GROQ_STT_URL,
+        headers={"Authorization": f"Bearer {api_key}"},
+        files={"file": ("recording.wav", audio_bytes, "audio/wav")},
+        data={
+            "model": "whisper-large-v3",
+            "response_format": "verbose_json",
+            "temperature": 0,
+        },
+        timeout=30,
+    )
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:200]}")
+    reply = response.json()
+    name = (reply.get("language") or "").capitalize()
+    if name not in LANGUAGES:
+        raise ValueError(f"Detected language ({name or 'unknown'}) is not supported yet")
+    return reply["text"].strip(), name
+
+
+@st.cache_data(show_spinner=False)
+def detect_and_transcribe(audio_bytes):
+    problems = []
+    recognizers = [("Sarvam", sarvam_detect), ("Whisper (Groq)", groq_detect)]
+    for engine, function in recognizers:
+        try:
+            text, language_name = function(audio_bytes)
+        except Exception as e:
+            problems.append(f"{engine}: {type(e).__name__} {str(e)[:150]}")
+        else:
+            if problems:
+                engine = f"{engine} (earlier failed: {' | '.join(problems)})"
+            return text, language_name, engine
+    raise RuntimeError("Could not detect the language. " + " | ".join(problems))
+
 
 def show_translation(text, source_name, target_name):
     if text.strip() == "":
@@ -244,28 +304,43 @@ with tab_type:
         show_translation(typed_text, source_name, target_name)
 
 with tab_speak:
-    st.write(f"Press the microphone, speak in **{source_name}**, then stop.")
+    auto_detect = st.checkbox("🌐 Detect the spoken language automatically", key="auto_detect")
+    if auto_detect:
+        st.write(
+            f"Press the microphone and speak in **any** of the six languages. "
+            f"It will be translated into **{target_name}**."
+        )
+    else:
+        st.write(f"Press the microphone, speak in **{source_name}**, then stop.")
+
     recording = st.audio_input("Record your voice")
     if recording is not None:
         audio_bytes_in = recording.getvalue()
+        spoken_name = source_name
         try:
             with st.spinner("Listening..."):
-                heard_text, engine = speech_to_text(audio_bytes_in, source_name)
+                if auto_detect:
+                    heard_text, spoken_name, engine = detect_and_transcribe(audio_bytes_in)
+                else:
+                    heard_text, engine = speech_to_text(audio_bytes_in, source_name)
         except sr.UnknownValueError:
             st.warning("Sorry, I couldn't understand that. Please speak clearly and try again.")
         except sr.RequestError as e:
             st.error(f"The speech service is not reachable right now: {e}")
         except Exception as e:
             st.error(f"Voice input failed: {e}")
-        else:
+            
+            if auto_detect:
+                st.success(f"Detected language: **{spoken_name}**")
             st.caption(f"Recognized by {engine}")
             edited_text = st.text_area(
-                "Check what I heard. Fix any mistake, then press Translator.",
+                "Check what I heard. Fix any mistakes, then press Translate.",
                 value=heard_text,
-                key=f"heard_{hash(audio_bytes_in)}",
+                key=f"heard_{auto_detect}_{hash(audio_bytes_in)}",
             )
             if st.button("Translate", key="translate_spoken"):
-                show_translation(edited_text, source_name, target_name)
+                show_translation(edited_text, spoken_name, target_name)
+
 
 with tab_emergency:
     st.error("India emergency number: **112**  .  Ambulance: **108** (check your state)")
@@ -308,8 +383,8 @@ with tab_conversation:
         st.info("Choose two different languages in From and To at the top.")
     else:
         st.write(
-            f"🔵 **Person A** speaks **{source_name}**   ·   "
-            f"🟠 **Person B** speaks **{target_name}**"
+            f" **Person A** speaks **{source_name}**   ·   "
+            f" **Person B** speaks **{target_name}**"
         )
 
         for i, msg in enumerate(st.session_state.conversation):

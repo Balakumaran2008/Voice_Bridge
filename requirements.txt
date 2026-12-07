@@ -2,3 +2,4 @@ streamlit
 requests
 gTTS
 speech_recognition
+audioop-lts; python_version >= "3.13"
