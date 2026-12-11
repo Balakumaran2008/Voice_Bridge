@@ -269,20 +269,20 @@ def get_emergency_text(phrase, target_name):
     return text, f"Live translation by {service} (not yet verified)"
 
 
-st.title("🌉 VoiceBridge")
+st.title("VoiceBridge")
 st.write("Translate between Indian languages, by typing or speaking.")
 
 with st.sidebar:
     st.header("Settings")
-    slow_voice = st.checkbox("🐢 Slow voice (easier to follow)")
+    slow_voice = st.checkbox("Slow voice (easier to follow)")
     st.divider()
     st.caption(
-        "🔒 Privacy: nothing is saved. When you speak, your recording is sent "
+        "Privacy: nothing is saved. When you speak, your recording is sent "
         "to speech services to be turned into text, and the text is sent to "
         "translation services"
     )
     st.caption(
-        "⚠️ Machine translation can make mistakes. In an emergency, show your "
+        "Machine translation can make mistakes. In an emergency, show your "
         "screen to the helper and confirm theu understand"
     )
 
@@ -304,7 +304,7 @@ with tab_type:
         show_translation(typed_text, source_name, target_name)
 
 with tab_speak:
-    auto_detect = st.checkbox("🌐 Detect the spoken language automatically", key="auto_detect")
+    auto_detect = st.checkbox("Detect the spoken language automatically", key="auto_detect")
     if auto_detect:
         st.write(
             f"Press the microphone and speak in **any** of the six languages. "

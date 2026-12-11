@@ -1,5 +1,5 @@
-streamlit
+sstreamlit
 requests
 gTTS
-speech_recognition
+SpeechRecognition
 audioop-lts; python_version >= "3.13"
